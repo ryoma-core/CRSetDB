@@ -196,3 +196,113 @@ The database should remain independently testable and reusable, while providing 
 ---
 
 **Build the data foundation. Preserve the evidence. Make experience reusable.**
+
+
+## Runtime, Query Language, and Interactive Shell
+
+CRSetDB is intended to provide its own command language and an interactive database shell. The shell is a management and diagnostic interface for people; it is not the database engine itself.
+
+A database file such as `search.crset` is a persistent data file. It is **not an executable program** and does not receive or execute commands by itself. The CRSetDB Runtime opens and manages the file, while the Query Engine interprets and executes requests against its indexes and stored data.
+
+A user-facing workflow may look like this:
+
+1. Open a `.crset` database file through the CRSetDB application or its Windows file association.
+2. The CRSetDB Runtime opens the selected database and starts an interactive shell.
+3. The user enters CRSetDB Query Language (working name: **CRQL**) commands.
+4. The shell parses and validates the command, then converts it into the shared typed query representation.
+5. The Query Engine executes the request and returns results to the shell.
+
+Example command syntax (illustrative; not yet implemented):
+
+```sql
+SHOW DATABASE;
+SHOW COLLECTIONS;
+
+SEARCH documents
+MATCH content = "Bevy Animation"
+LIMIT 10;
+
+EXPLAIN SEARCH documents
+MATCH content = "Render Graph";
+```
+
+The initial command language is expected to cover database and collection administration, document operations, filtering, full-text search, vector search, hybrid search, query explanation, and runtime diagnostics. The final grammar will be defined as part of the query-language design.
+
+### One Query Engine, Multiple Interfaces
+
+The interactive shell, native Rust SDK, and remote API must share the same query semantics and execution engine. They must not implement separate search or storage logic.
+
+```text
+                 Human Operator              CRAI Backend
+                       |                          |
+                Interactive Shell          Native SDK / Client
+                       |                          |
+                       +------------+-------------+
+                                    |
+                           Query Interface
+                                    |
+                         Typed Query Representation
+                                    |
+                              Query Engine
+                                    |
+                         Index and Storage Engines
+                                    |
+                           Database File(s)
+```
+
+Planned interfaces:
+
+- **Interactive Shell:** command-line interface for administration, querying, diagnostics, and profiling.
+- **Native Rust SDK:** direct in-process access for Rust applications where embedding is appropriate.
+- **Remote API:** a network interface for clients that connect to a separately running CRSetDB Runtime.
+- **CLI launcher:** opens a selected database file and starts the runtime shell; Windows file association may be provided for `.crset` files.
+
+A REST API is an interface to the engine, not a second query implementation. The same principle applies to any future gRPC or language-specific client.
+
+## CRAI Backend Integration and Runtime Ownership
+
+CRSetDB is intended to remain an independently executable database system. CRAI Backend acts as its host and lifecycle manager when CRSetDB is used by CRAI.
+
+At startup, CRAI Backend is expected to:
+
+1. Load CRSetDB instance configuration.
+2. Start or connect to the CRSetDB Search and CRSetDB Experience runtimes.
+3. Wait for readiness and verify that each instance opened its configured database successfully.
+4. Initialize CRAI services that depend on database access.
+5. Monitor runtime health and expose database status through CRAI diagnostics.
+
+During normal operation, CRAI Backend sends database requests through the selected supported interface. It does not directly manipulate database files or duplicate query execution logic.
+
+At shutdown, CRAI Backend requests graceful database shutdown and waits for the runtime to flush durable state and close its files. Recovery after an unexpected process exit is handled by CRSetDB's storage and WAL recovery mechanisms.
+
+Illustrative process layout:
+
+```text
+CRAI Backend
+    |
+    +-- CRSetDB Runtime Manager
+            |
+            +-- CRSetDB Search Runtime
+            |       +-- search.crset
+            |       +-- search WAL and indexes
+            |
+            +-- CRSetDB Experience Runtime
+                    +-- experience.crset
+                    +-- experience WAL and indexes
+```
+
+The exact deployment mode (separate processes, embedded runtime, or a supported combination) will be finalized during architecture design. The initial safety rule is that a database file must have a clearly defined runtime owner. Multiple independent processes must not concurrently write the same database file unless an explicit, tested multi-process coordination protocol is implemented.
+
+CRSetDB must remain usable outside CRAI. CRAI Backend integration must not become a hard dependency of the database engine.
+
+## Runtime and Storage Safety Principles
+
+- **Runtime owns open files:** database files are accessed through the CRSetDB Runtime and Storage Engine, not treated as executable files.
+- **Single-writer ownership initially:** each database file has one authoritative writer/runtime owner until safe multi-process coordination is implemented and tested.
+- **Graceful shutdown:** pending writes are handled according to durability guarantees before file handles are closed.
+- **Crash recovery:** WAL replay and recovery procedures restore a consistent database state after an unexpected exit.
+- **Explicit readiness:** clients must not issue normal queries until the instance reports that recovery and initialization have completed.
+- **Shared query semantics:** Shell, SDK, and remote API requests use the same parser/AST and query execution behavior where applicable.
+- **Observable operation:** runtime health, active database files, query latency, index state, and recovery status should be inspectable.
+
+These are design requirements, not claims that the mechanisms are already implemented.
